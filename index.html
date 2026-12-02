@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>수업 응답 · 실시간 워드클라우드</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+</head>
+<body>
+<div class="snow" id="snow"></div>
+
+<!-- 홈: 질문 입력 -->
+<div class="wrap" id="home">
+  <div class="card">
+    <p class="brand"><b>수업 응답</b> · 실시간 워드클라우드</p>
+    <h1>오늘의 질문</h1>
+    <h2>질문을 한 줄에 하나씩 적어 주세요</h2>
+    <textarea id="qs">올해 수업에서 가장 [기억에 남는 순간]은?
+[수업] 하면 떠오르는 단어는?
+내년 수업에서 [꼭 해 보고 싶은 것]은?</textarea>
+    <p class="hint">강조할 핵심 단어는 [대괄호]로 감싸 주세요. 화면에 금색으로 크게 보입니다.</p>
+    <button class="btn-main" id="start">시작하기 (캐롤도 함께 켜집니다)</button>
+    <p class="msg err" id="homeMsg"></p>
+    <p class="hint">발표 중에는 리모컨이나 키보드의 → ← 키로 [질문·QR] → [응답] → 다음 질문 순서로 넘어갑니다. 응답은 약 12시간 동안 보관됩니다.</p>
+  </div>
+</div>
+
+<!-- 발표 화면 -->
+<div id="present" class="hidden">
+  <div class="bar">
+    <span class="logo">수업 응답</span>
+    <span class="count" id="count"></span>
+    <button id="vQr">질문 · QR</button>
+    <button id="vResp">응답 보기</button>
+    <button id="prev">◀ 이전 질문</button>
+    <button id="next" class="next">다음 질문 ▶</button>
+    <span class="spacer"></span>
+    <button id="music">♪ 캐롤 끄기</button>
+    <button id="list">응답 목록</button>
+    <button id="full">전체 화면</button>
+    <button id="copy">링크 복사</button>
+    <button id="home2">처음으로</button>
+  </div>
+  <div class="stage">
+    <div class="qtitle" id="title"></div>
+    <div id="qrView" style="display:flex;flex-direction:column;align-items:center">
+      <div class="qr-box" id="qr"></div>
+      <div class="join-url" id="joinUrl"></div>
+      <div class="resp-count" id="qrCount"></div>
+    </div>
+    <div class="cloud-wrap hidden" id="cloud"></div>
+  </div>
+</div>
+
+<!-- 응답 목록 -->
+<div class="modal hidden" id="modal">
+  <div class="card">
+    <h2 id="modalTitle">응답 목록</h2>
+    <ol id="modalList"></ol>
+    <button class="btn-main" id="modalClose">닫기</button>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const fmt = (s) => esc(s).replace(/\[(.+?)\]/g, "<mark>$1</mark>");
+const plain = (s) => s.replace(/\[(.+?)\]/g, "$1");
+
+let sid = null, questions = [], qi = 0, view = "qr";
+let answers = [], pollTimer = null, lastSig = "";
+
+/* ---------- 눈 장식 ---------- */
+(() => {
+  const snow = $("snow");
+  for (let i = 0; i < 28; i++) {
+    const f = document.createElement("i");
+    f.textContent = "❄";
+    f.style.left = Math.random() * 100 + "%";
+    f.style.fontSize = 10 + Math.random() * 16 + "px";
+    f.style.animationDuration = 8 + Math.random() * 12 + "s";
+    f.style.animationDelay = -Math.random() * 15 + "s";
+    snow.appendChild(f);
+  }
+})();
+
+/* ---------- 캐롤 (Jingle Bells를 브라우저에서 직접 합성) ---------- */
+const carol = (() => {
+  const F = { C4: 261.63, D4: 293.66, E4: 329.63, F4: 349.23, G4: 392 };
+  const M = [["E4",1],["E4",1],["E4",2],["E4",1],["E4",1],["E4",2],["E4",1],["G4",1],["C4",1.5],["D4",.5],["E4",4],
+             ["F4",1],["F4",1],["F4",1.5],["F4",.5],["F4",1],["E4",1],["E4",1],["E4",.5],["E4",.5],["E4",1],["D4",1],["D4",1],["E4",1],["D4",2],["G4",2]];
+  const BEAT = 0.3;
+  let ctx = null, master = null, timer = null, on = false;
+  const pass = () => {
+    let t = ctx.currentTime + 0.05;
+    for (const [n, b] of M) {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = "triangle"; o.frequency.value = F[n];
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.5, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t + b * BEAT * 0.95);
+      o.connect(g); g.connect(master);
+      o.start(t); o.stop(t + b * BEAT);
+      t += b * BEAT;
+    }
+    timer = setTimeout(pass, (t - ctx.currentTime + 1.2) * 1000);
+  };
+  return {
+    get on() { return on; },
+    async start() {
+      try {
+        ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+        await ctx.resume();
+        if (ctx.state !== "running") return false;
+        master = ctx.createGain(); master.gain.value = 0.12; master.connect(ctx.destination);
+        on = true; pass(); return true;
+      } catch { return false; }
+    },
+    stop() { on = false; clearTimeout(timer); if (master) master.disconnect(); },
+  };
+})();
+const syncMusicBtn = () => { $("music").textContent = carol.on ? "♪ 캐롤 끄기" : "♪ 캐롤 켜기"; };
+$("music").onclick = async () => { if (carol.on) carol.stop(); else await carol.start(); syncMusicBtn(); };
+
+/* ---------- 홈 → 발표 ---------- */
+$("start").onclick = async () => {
+  const lines = $("qs").value.split("\n").map((s) => s.trim()).filter(Boolean);
+  $("homeMsg").textContent = "";
+  if (!lines.length) { $("homeMsg").textContent = "질문을 한 줄 이상 적어 주세요."; return; }
+  $("start").disabled = true;
+  carol.start().then(syncMusicBtn);
+  try {
+    const r = await fetch("/api/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ questions: lines }) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error);
+    sid = d.id; questions = lines; qi = 0; view = "qr";
+    showPresent();
+  } catch (e) {
+    $("homeMsg").textContent = "시작하지 못했어요. 잠시 후 다시 시도해 주세요. " + (e.message || "");
+  } finally { $("start").disabled = false; }
+};
+$("home2").onclick = () => {
+  if (!confirm("처음 화면으로 돌아갈까요? (이미 받은 응답은 12시간 동안 보관됩니다)")) return;
+  stopPoll(); carol.stop(); history.replaceState(null, "", location.pathname);
+  $("present").classList.add("hidden"); $("home").classList.remove("hidden");
+};
+
+function showPresent() {
+  $("home").classList.add("hidden");
+  $("present").classList.remove("hidden");
+  render();
+}
+
+/* ---------- 해시 주소로 새로고침해도 복원 ---------- */
+function saveHash() { history.replaceState(null, "", `#/${sid}/${qi}/${view}`); }
+(async function restore() {
+  const m = location.hash.match(/^#\/([a-z0-9]+)\/(\d+)\/(qr|resp)$/);
+  if (!m) return;
+  try {
+    const r = await fetch(`/api/session?id=${m[1]}`);
+    if (!r.ok) throw 0;
+    const s = await r.json();
+    sid = m[1]; questions = s.questions; qi = Math.min(+m[2], questions.length - 1); view = m[3];
+    showPresent(); syncMusicBtn();
+  } catch { history.replaceState(null, "", location.pathname); }
+})();
+
+/* ---------- 렌더 ---------- */
+const joinLink = () => `${location.origin}/join.html?s=${sid}&q=${qi}`;
+
+function render() {
+  $("count").textContent = `질문 ${qi + 1} / ${questions.length}`;
+  $("title").innerHTML = `<span class="no">질문${qi + 1}.</span> ${fmt(questions[qi])}`;
+  $("vQr").classList.toggle("on", view === "qr");
+  $("vResp").classList.toggle("on", view === "resp");
+  $("prev").disabled = qi === 0 && view === "qr";
+  $("next").disabled = qi === questions.length - 1 && view === "resp";
+  $("qrView").classList.toggle("hidden", view !== "qr");
+  $("cloud").classList.toggle("hidden", view !== "resp");
+
+  const link = joinLink();
+  const qr = qrcode(0, "M"); qr.addData(link); qr.make();
+  $("qr").innerHTML = qr.createSvgTag({ scalable: true, margin: 0 });
+  $("joinUrl").textContent = link.replace(/^https?:\/\//, "");
+  saveHash();
+  answers = []; lastSig = ""; drawCount(); drawCloud();
+  startPoll();
+}
+
+function go(dir) {
+  // 질문·QR → 응답 → 다음 질문 순서
+  if (dir > 0) { if (view === "qr") view = "resp"; else if (qi < questions.length - 1) { qi++; view = "qr"; } }
+  else { if (view === "resp") view = "qr"; else if (qi > 0) { qi--; view = "resp"; } }
+  render();
+}
+$("next").onclick = () => go(1);
+$("prev").onclick = () => go(-1);
+$("vQr").onclick = () => { view = "qr"; render(); };
+$("vResp").onclick = () => { view = "resp"; render(); };
+document.addEventListener("keydown", (e) => {
+  if ($("present").classList.contains("hidden") || !$("modal").classList.contains("hidden")) return;
+  if (["ArrowRight", "PageDown"].includes(e.key)) go(1);
+  else if (["ArrowLeft", "PageUp"].includes(e.key)) go(-1);
+});
+$("full").onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); };
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText(joinLink()); $("copy").textContent = "복사됨 ✓"; }
+  catch { prompt("이 링크를 복사하세요", joinLink()); }
+  setTimeout(() => ($("copy").textContent = "링크 복사"), 1500);
+};
+
+/* ---------- 응답 가져오기 (3초마다) ---------- */
+function stopPoll() { clearInterval(pollTimer); pollTimer = null; }
+function startPoll() {
+  stopPoll();
+  const myQ = qi;
+  const tick = async () => {
+    if (myQ !== qi) return;
+    try {
+      const r = await fetch(`/api/answers?id=${sid}&q=${myQ}`);
+      if (!r.ok || myQ !== qi) return;
+      const d = await r.json();
+      answers = d.answers;
+      drawCount();
+      const sig = answers.length + "|" + answers.at(-1)?.at;
+      if (sig !== lastSig) { lastSig = sig; drawCloud(); }
+    } catch {}
+  };
+  tick(); pollTimer = setInterval(tick, 3000);
+}
+const drawCount = () => { $("qrCount").textContent = `응답 ${answers.length}개`; };
+
+/* ---------- 워드클라우드 ---------- */
+const COLORS = ["#f4c94a", "#fffdf8", "#ff8a80", "#9be3b5", "#ffd9a0", "#8fd3ff"];
+function drawCloud() {
+  const box = $("cloud");
+  if (view !== "resp") return;
+  box.innerHTML = "";
+  if (!answers.length) { box.innerHTML = '<div class="cloud-empty">아직 응답이 없어요. QR 화면으로 돌아가 학생들이 참여하게 해 주세요.</div>'; return; }
+
+  const map = new Map();
+  for (const a of answers) {
+    const key = a.t.toLowerCase();
+    const cur = map.get(key) || { text: a.t, n: 0 };
+    cur.n++; map.set(key, cur);
+  }
+  const items = [...map.values()].sort((a, b) => b.n - a.n || a.text.localeCompare(b.text, "ko"));
+  const W = box.clientWidth, H = Math.max(box.clientHeight, 340);
+  const max = items[0].n;
+  const base = Math.min(W, H * 1.8);
+  const placed = [];
+  const hit = (r) => placed.some((p) => r.x < p.x + p.w + 8 && r.x + r.w + 8 > p.x && r.y < p.y + p.h + 4 && r.y + r.h + 4 > p.y);
+
+  items.forEach((it, idx) => {
+    const el = document.createElement("span");
+    el.className = "w"; el.textContent = it.text;
+    el.style.color = COLORS[idx % COLORS.length];
+    el.style.visibility = "hidden";
+    box.appendChild(el);
+    let size = Math.max(24, (base / 11) * (0.45 + 0.55 * Math.sqrt(it.n / max)) * (max === 1 ? 0.8 : 1));
+    for (let shrink = 0; shrink < 8; shrink++) {
+      el.style.fontSize = size + "px";
+      const w = el.offsetWidth, h = el.offsetHeight;
+      let found = null;
+      for (let t = 0; t < 600; t += 0.25) {
+        const rad = 3 * t;
+        const x = W / 2 + rad * Math.cos(t) * 1.6 - w / 2;
+        const y = H / 2 + rad * Math.sin(t) * 0.8 - h / 2;
+        const r = { x, y, w, h };
+        if (x >= 0 && y >= 0 && x + w <= W && y + h <= H && !hit(r)) { found = r; break; }
+      }
+      if (found) { placed.push(found); el.style.left = found.x + "px"; el.style.top = found.y + "px"; el.style.visibility = ""; el.style.animationDelay = Math.min(idx * 40, 800) + "ms"; return; }
+      size *= 0.85;
+    }
+    el.remove();
+  });
+}
+window.addEventListener("resize", () => { lastSig = ""; drawCloud(); });
+
+/* ---------- 응답 목록 ---------- */
+$("list").onclick = () => {
+  $("modalTitle").textContent = `질문${qi + 1} 응답 목록 (${answers.length}개)`;
+  $("modalList").innerHTML = answers.length
+    ? [...answers].reverse().map((a) => `<li>${esc(a.t)}</li>`).join("")
+    : "<li style='list-style:none'>아직 응답이 없어요.</li>";
+  $("modal").classList.remove("hidden");
+};
+$("modalClose").onclick = () => $("modal").classList.add("hidden");
+</script>
+</body>
+</html>
